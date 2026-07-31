@@ -29,6 +29,7 @@ from libs.login import current_user
 from models import Account, Tenant, TenantAccountJoin, TenantStatus
 from models.dataset import Dataset, RateLimitLog
 from models.model import ApiToken, App
+from services import dataset_api_key_service
 from services.api_token_service import ApiTokenCache, fetch_token_with_single_flight, record_token_usage
 from services.end_user_service import EndUserService
 from services.feature_service import FeatureService
@@ -305,6 +306,16 @@ def validate_dataset_token[R](view: Callable[..., R]) -> Callable[..., R]:
                     dataset_id = str_id
             except Exception:
                 logger.exception("Failed to parse dataset_id from positional args")
+
+        # Per-knowledge-base scoping is expressed by DatasetApiTokenBinding rows:
+        #   no rows  -> the key can reach every dataset in its tenant (default / back-compat)
+        #   N rows   -> the key is limited to exactly those datasets
+        # A bound key may only call endpoints carrying one of its dataset ids; endpoints
+        # without a dataset id (e.g. list/create datasets) are rejected. The set is queried
+        # per request (not cached) so scope changes take effect immediately.
+        bound_dataset_ids = dataset_api_key_service.get_bound_dataset_ids(db.session(), api_token.id)
+        if bound_dataset_ids and (not dataset_id or str(dataset_id) not in bound_dataset_ids):
+            raise Forbidden("The API key is not authorized to access this knowledge base.")
 
         if dataset_id:
             dataset_id = str(dataset_id)
