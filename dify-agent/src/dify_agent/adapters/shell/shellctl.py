@@ -20,7 +20,12 @@ import time
 from collections.abc import Awaitable
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Protocol, TypeVar, cast
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from shellctl.shared.schemas import Credential
 
 import httpx2 as httpx
 from shellctl.client import ShellctlClientError
@@ -220,8 +225,13 @@ class ShellctlClientProtocol(Protocol):
         *,
         cwd: str | None = None,
         env: dict[str, str] | None = None,
+        sandbox_id: str | None = None,
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
     ) -> ShellctlJobResult: ...
+
+    async def prepare(self, sandbox_id: str, credentials: list[Credential]) -> object:
+        """prepare the sandbox post creation. called once after the sandbox is created."""
+        ...
 
     async def wait(
         self,
@@ -265,6 +275,7 @@ type ShellctlClientFactory = Callable[[], ShellctlClientProtocol]
 @dataclass(slots=True)
 class ShellctlCommands(ShellCommandProtocol):
     client: ShellctlClientProtocol
+    sandbox_id: str | None = None
     home_dir: str | None = None
     workspace_dir: str | None = None
 
@@ -283,8 +294,21 @@ class ShellctlCommands(ShellCommandProtocol):
         )
         resolved_env = _lease_env(env, home_dir=self.home_dir)
         return _from_job_result(
-            await _run_client_call(self.client.run(script, cwd=resolved_cwd, env=resolved_env, timeout=timeout))
+            await _run_client_call(
+                self.client.run(
+                    script,
+                    cwd=resolved_cwd,
+                    env=resolved_env,
+                    sandbox_id=self.sandbox_id,
+                    timeout=timeout,
+                )
+            )
         )
+
+    async def prepare(self, credentials: Sequence[Credential]) -> None:
+        if self.sandbox_id is None:
+            raise ValueError("ShellctlCommands.sandbox_id must be set to prepare credentials")
+        await _run_client_call(self.client.prepare(self.sandbox_id, list(credentials)))
 
     async def wait(
         self,
